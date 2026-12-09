@@ -17,7 +17,13 @@ WeStickerKit 是一个把微信表情包全流程收进一个工具的技能包�
 
 ### 作为技能安装
 
-把整个 `WeStickerKit` 目录放到你的 Agent 技能目录（例如 `~/.workbuddy/skills/westickerkit/`），Agent 会在你说"做表情包 / 动态表情 / 上架素材 / 检查表情是否合规"时自动加载 `SKILL.md`，按里面的五阶段流程执行。
+一行安装（Claude Code、Codex、Cursor 等通用）：
+
+```bash
+npx skills add HHXIP/westickerkit
+```
+
+或者手动安装：把整个 `WeStickerKit` 目录放到你的 Agent 技能目录（例如 `~/.workbuddy/skills/westickerkit/`），Agent 会在你说"做表情包 / 动态表情 / 上架素材 / 检查表情是否合规"时自动加载 `SKILL.md`，按里面的五阶段流程执行。
 
 ### 作为脚本库使用
 
