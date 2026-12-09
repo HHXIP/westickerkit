@@ -7,7 +7,7 @@
 | 脚本 | 用途 | 关键参数 |
 |---|---|---|
 | `normalize.py` | 裁白边、主体等大、统一画布 | `--dir --out --size --bg white/transparent --whiten-bg` |
-| `compose_text.py` | 叠注脚字，白边深字，字位错落 | `--dir --lines --out --layout auto/overlay/band --pos --vertical --plate` |
+| `compose_text.py` | 叠注脚字，白边深字，字位错落；透明底原图加字后仍是透明底 | `--dir --lines --out --layout auto/overlay/band --pos --vertical --plate` |
 | `compose_gif.py` | 给 GIF 逐帧叠字 / mp4 转 GIF / pingpong 循环 | `--gif/--video --text/--lines --out --fps --pingpong --max-kb` |
 | `contact_sheet.py` | 拼预览图 | `--dir --out --cols --cell --label` |
 

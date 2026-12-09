@@ -29,6 +29,9 @@ lines.json 三种写法都认：
 
 文件名里包含对应编号就会被匹配上。没有编号的文件保持原样不动。
 
+透明底的原图（抠过图、AI 直出透明 PNG）加字后仍是透明底；找主体、选字位
+这些判断在一张垫白的副本上做，所以字位规则和白底完全一样。白底图输出不变。
+
 依赖：Pillow
 """
 
@@ -133,11 +136,36 @@ def find_bbox(im, thr=14):
     return (bb[0] * s, bb[1] * s, min(w, bb[2] * s), min(h, bb[3] * s))
 
 
-def layout_band(img, band_ratio=0.28):
-    """主体缩到上方，底部留出一条干净的字带。返回新图和字带起点。"""
+def split_alpha(src_img):
+    """把原图拆成两份：画布（保留透明，用来出图）和分析图（垫白，用来找主体、选字位）。
+
+    带透明的图直接 convert("RGB") 会把透明区变成纯黑：主体包围盒撑满整张、
+    透明底也丢了。所以有透明通道的图一律返回画布；没有的返回 (None, RGB 图)。
+    """
+    has_alpha = src_img.mode in ("RGBA", "LA") or (
+        src_img.mode == "P" and "transparency" in src_img.info)
+    if not has_alpha:
+        return None, src_img.convert("RGB")
+    canvas = src_img.convert("RGBA")
+    white = Image.new("RGBA", canvas.size, (255, 255, 255, 255))
+    flat = Image.alpha_composite(white, canvas).convert("RGB")
+    return canvas, flat
+
+
+def layout_band(img, band_ratio=0.28, canvas=None):
+    """主体缩到上方，底部留出一条干净的字带。返回新图和字带起点。
+
+    传了 canvas（透明底原图）时，字带也是透明的，不会把透明底变成白底。
+    """
     bb = find_bbox(img)
-    sub = img.crop(bb)
     top_h = int(img.height * (1 - band_ratio))
+    if canvas is not None:
+        sub = canvas.crop(bb)
+        sub.thumbnail((canvas.width - 6, top_h - 6), Image.LANCZOS)
+        out = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        out.paste(sub, ((canvas.width - sub.width) // 2, (top_h - sub.height) // 2), sub)
+        return out, top_h
+    sub = img.crop(bb)
     sub.thumbnail((img.width - 6, top_h - 6), Image.LANCZOS)
     canvas = Image.new("RGB", img.size, (255, 255, 255))
     canvas.paste(sub, ((img.width - sub.width) // 2, (top_h - sub.height) // 2))
@@ -377,6 +405,7 @@ def draw_sfx(img, text, pos, font_path, findex, size, color=None, head=None, til
     sw = max(2, fs // 7)
     tw, th, _ = text_size(text, font, sw)
     pad = int(size * 0.045)
+    canvas, img = split_alpha(img)
     box = anchor_box(pos, tw, th, img.width, img.height, pad)
     if head and head_ratio(box, head) > 0.12:
         alt, _ = choose_pos(img, tw, th, None, pad, head)
@@ -385,7 +414,7 @@ def draw_sfx(img, text, pos, font_path, findex, size, color=None, head=None, til
     cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     ink = tuple(int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) if color else (43, 31, 24)
     edge = (255, 255, 255) if sum(ink) < 380 else (0, 0, 0)
-    draw_cute(img, text, font, fs, cx, cy, ink, edge, tilt, sw)
+    draw_cute(canvas if canvas is not None else img, text, font, fs, cx, cy, ink, edge, tilt, sw)
     return pos
 
 
@@ -436,12 +465,13 @@ def main():
     hit = 0
     last_pos = None
     used = {}
+    kept_alpha = 0
     for f in files:
-        img = Image.open(f).convert("RGB")
+        canvas, img = split_alpha(Image.open(f))
         ent = pick_entry(lines, f.stem.upper())
 
         if not ent:
-            img.save(dst / (f.stem + ".png"))
+            (canvas if canvas is not None else img).save(dst / (f.stem + ".png"))
             continue
 
         text = ent["text"]
@@ -458,9 +488,15 @@ def main():
             vmode = "on" if vflag else "off"
 
         if layout == "band":
-            img, top_h = layout_band(img, float(ent.get("band_ratio") or args.band_ratio))
+            banded, top_h = layout_band(
+                img, float(ent.get("band_ratio") or args.band_ratio), canvas)
+            canvas, img = split_alpha(banded)
         else:
             top_h = None
+        # 出图一律画在 out_img 上：透明底走画布，白底走分析图本身
+        out_img = canvas if canvas is not None else img
+        if canvas is not None:
+            kept_alpha += 1
 
         vertical = vmode == "on" and len(text) >= 2
 
@@ -507,7 +543,8 @@ def main():
         if top_h is not None:
             # 字带模式：字只出现在下方带子里，位置用 l/c/r 调左右
             x = {"l": pad, "c": (img.width - tw) // 2, "r": img.width - pad - tw}
-            col = "c" if pos in ("auto", "mc", "tc", "bc") else pos[1]
+            # 对齐只看左右：bl/bc/br 和帮助里写的 l/c/r 都认
+            col = "c" if pos in ("auto", "mc", "tc", "bc") else (pos[1] if len(pos) == 2 else pos[0])
             cx = x[col] + tw // 2
             cy = top_h + (img.height - top_h) // 2
             if args.scheme == "light":
@@ -552,23 +589,23 @@ def main():
             tilt = float(ent["tilt"])
 
         if args.style == "cute":
-            draw_cute(img, text, font, fs, cx, cy, ink, edge,
+            draw_cute(out_img, text, font, fs, cx, cy, ink, edge,
                       tilt, sw, vertical, plate)
         else:
-            d = ImageDraw.Draw(img)
+            d = ImageDraw.Draw(out_img)
             if vertical:
                 y = cy - th // 2
                 for ch in text:
                     b = d.textbbox((0, 0), ch, font=font)
                     d.text((cx - (b[2] - b[0]) // 2 - b[0], y - b[1]), ch, font=font,
-                           fill=ink, stroke_width=max(1, fs // 12), stroke_fill=edge)
+                           fill=as_rgba(ink), stroke_width=max(1, fs // 12), stroke_fill=as_rgba(edge))
                     y += b[3] - b[1]
             else:
                 probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
                 box = probe.textbbox((0, 0), text, font=font)
                 d.text(
                     (cx - tw // 2 - box[0], cy - th // 2 - box[1]), text, font=font,
-                    fill=ink, stroke_width=max(1, fs // 12), stroke_fill=edge,
+                    fill=as_rgba(ink), stroke_width=max(1, fs // 12), stroke_fill=as_rgba(edge),
                 )
 
         # 拟声词：逐张在 lines.json 里写 {"sfx":"咚","sfx_pos":"tr"}
@@ -580,10 +617,12 @@ def main():
                             color=ent.get("sfx_color"), head=head)
             print(f"   {f.stem}: 拟声词「{sfx}」落在 {real}")
 
-        img.save(dst / (f.stem + ".png"))
+        out_img.save(dst / (f.stem + ".png"))
         hit += 1
 
     print(f"完成：{hit} 张贴字，{len(files) - hit} 张原样保留 -> {dst}")
+    if kept_alpha:
+        print(f"透明底已保留：{kept_alpha} 张（输出为带透明通道的 PNG）")
     if used:
         spread = " ".join(f"{p}×{n}" for p, n in sorted(used.items(), key=lambda kv: -kv[1]))
         print(f"字位分布：{spread}")
