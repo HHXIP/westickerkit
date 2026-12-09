@@ -87,4 +87,4 @@ WeStickerKit/
 
 ## 许可
 
-MIT © wuyong。详见 [LICENSE](LICENSE)。
+MIT © HHXIP。详见 [LICENSE](LICENSE)。
