@@ -360,11 +360,22 @@ def head_ratio(box, head):
     return ((x1 - x0) * (y1 - y0)) / area
 
 
-def choose_pos(img, tw, th, last_pos, pad, head=None, usage=None):
+def box_overlap(box, other):
+    """box 被 other 盖住的比例：0=不挨着，1=完全重叠。"""
+    x0 = max(box[0], other[0]); y0 = max(box[1], other[1])
+    x1 = min(box[2], other[2]); y1 = min(box[3], other[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+    return ((x1 - x0) * (y1 - y0)) / area
+
+
+def choose_pos(img, tw, th, last_pos, pad, head=None, usage=None, avoid=None):
     """在九个位里找落点：先保证不压脸，再挑最空的，最后躲开上一张用过的那一位。
 
     240 的表情主体本来就占七八成，字压到身上是常态（白边描边一撑就清楚），
     所以真正的红线只有一条——不压脸。空不空只用来排序，不用来否决。
+    avoid 里放已经有字的框（比如注脚），落点压到它们要重罚，字叠字等于白贴。
     """
     usage = usage or {}
     W, H = img.size
@@ -375,7 +386,8 @@ def choose_pos(img, tw, th, last_pos, pad, head=None, usage=None):
             continue
         ratio = region_ink_ratio(img, box)
         hr = head_ratio(box, head)
-        cands.append((ratio + 2.2 * hr + POS_BIAS.get(p, 0.0), p, ratio, hr))
+        ov = max((box_overlap(box, b) for b in (avoid or [])), default=0.0)
+        cands.append((ratio + 2.2 * hr + 6.0 * ov + POS_BIAS.get(p, 0.0), p, ratio, hr))
     if not cands:
         return "bc", 1.0
     cands.sort()
@@ -394,27 +406,30 @@ def choose_pos(img, tw, th, last_pos, pad, head=None, usage=None):
 
 
 
-def draw_sfx(img, text, pos, font_path, findex, size, color=None, head=None, tilt=-8.0):
+def draw_sfx(img, text, pos, font_path, findex, size, color=None, head=None, tilt=-8.0,
+             avoid=None, target=None):
     """叠拟声词：比注脚小、粗描边、贴在动作发生处，同样不许压脸。
 
     拟声词是画面的一部分（"咚""唰""呼"），不是注脚。AI 不可靠地写字，
     所以和注脚一样走后期。返回实际用的位置，方便打印给用户看。
+    avoid 传注脚占的框：拟声词落上去会被注脚盖住，等于没贴，所以会挪开。
+    img 用来找位置；target 是真正画上去的那张（不传就画在 img 上）。
     """
     font, fs = fit_font(text, size, font_path, findex, max_ratio=0.13,
                         width_ratio=0.30)
     sw = max(2, fs // 7)
     tw, th, _ = text_size(text, font, sw)
     pad = int(size * 0.045)
-    canvas, img = split_alpha(img)
     box = anchor_box(pos, tw, th, img.width, img.height, pad)
-    if head and head_ratio(box, head) > 0.12:
-        alt, _ = choose_pos(img, tw, th, None, pad, head)
+    covered = max((box_overlap(box, b) for b in (avoid or [])), default=0.0)
+    if pos != "auto" and (covered > 0.25 or (head and head_ratio(box, head) > 0.12)):
+        alt, _ = choose_pos(img, tw, th, None, pad, head, avoid=avoid)
         box = anchor_box(alt, tw, th, img.width, img.height, pad)
         pos = alt
     cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     ink = tuple(int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) if color else (43, 31, 24)
     edge = (255, 255, 255) if sum(ink) < 380 else (0, 0, 0)
-    draw_cute(canvas if canvas is not None else img, text, font, fs, cx, cy, ink, edge, tilt, sw)
+    draw_cute(target if target is not None else img, text, font, fs, cx, cy, ink, edge, tilt, sw)
     return pos
 
 
@@ -554,6 +569,7 @@ def main():
             if args.color:
                 ink = tuple(int(args.color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
             tilt = POS_TILT.get(pos, POS_TILT["bc"]) if pos in POSITIONS else POS_TILT["bc"]
+            cap_box = (x[col], cy - th // 2, x[col] + tw, cy - th // 2 + th)
         else:
             if pos != "auto":
                 chosen = pos
@@ -564,6 +580,7 @@ def main():
                     chosen = alt
                     pos = alt
             box = anchor_box(chosen, tw, th, img.width, img.height, pad)
+            cap_box = box
             cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
             if args.color:
                 ink = tuple(int(args.color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
@@ -613,8 +630,12 @@ def main():
         if sfx:
             sfx_pos = str(ent.get("sfx_pos") or "tr")
             sfx_pos = {"top": "tc", "bottom": "bc"}.get(sfx_pos, sfx_pos)
+            # 注脚实际画出来比字框大一圈（描边和倾斜），让的时候多让一点
+            m = max(2, fs // 4)
+            cap = (cap_box[0] - m, cap_box[1] - m, cap_box[2] + m, cap_box[3] + m)
             real = draw_sfx(img, str(sfx), sfx_pos, font_path, findex, args.size,
-                            color=ent.get("sfx_color"), head=head)
+                            color=ent.get("sfx_color"), head=head, avoid=[cap],
+                            target=out_img)
             print(f"   {f.stem}: 拟声词「{sfx}」落在 {real}")
 
         out_img.save(dst / (f.stem + ".png"))
